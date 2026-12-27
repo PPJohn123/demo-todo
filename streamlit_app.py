@@ -14,7 +14,10 @@
 # limitations under the License.
 
 import streamlit as st
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
+import json
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 import uuid
 
 st.set_page_config(page_title="To-do list", page_icon=":memo:")
@@ -26,33 +29,95 @@ state = st.session_state
 @dataclass
 class Todo:
     text: str
-    is_done = False
-    uid: uuid.UUID = field(default_factory=uuid.uuid4)
+    is_done: bool = False
+    uid: str = field(default_factory=lambda: str(uuid.uuid4()))
+
+
+DATA_FILE = Path(__file__).resolve().with_name("todos.json")
+
+
+def save_todos(todos):
+    payload = json.dumps([asdict(t) for t in todos], ensure_ascii=False, indent=2)
+    temp = NamedTemporaryFile(mode="w", encoding="utf-8", dir=DATA_FILE.parent,
+                              delete=False)
+    path = Path(temp.name)
+    try:
+        with temp:
+            temp.write(payload)
+        path.replace(DATA_FILE)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def load_todos():
+    try:
+        data = DATA_FILE.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        todos = [Todo(text=t) for t in ("Buy milk", "Wash dishes", "Write a novel")]
+        save_todos(todos)
+        return todos
+    rows = json.loads(data)
+    if not isinstance(rows, list):
+        raise ValueError("Expected a list of tasks")
+    todos = []
+    seen = set()
+    for row in rows:
+        if not (isinstance(row, dict) and isinstance(row.get("text"), str)
+                and isinstance(row.get("is_done"), bool)
+                and isinstance(row.get("uid"), str) and row["uid"] not in seen):
+            raise ValueError("Invalid task record")
+        todos.append(Todo(**row))
+        seen.add(row["uid"])
+    return todos
+
+
+def commit(todos):
+    try:
+        save_todos(todos)
+    except OSError as error:
+        state.save_error = str(error)
+        return False
+    state.todos = todos
+    return True
 
 
 if "todos" not in state:
-    state.todos = [
-        Todo(text="Buy milk"),
-        Todo(text="Wash dishes"),
-        Todo(text="Write a novel"),
-    ]
+    try:
+        state.todos = load_todos()
+    except (ValueError, TypeError) as error:
+        st.error(
+            f"The saved list at `{DATA_FILE}` could not be read. "
+            "Back up this file first. Repair it to recover your tasks, or move it "
+            "aside to start a new list. Then reload the app."
+        )
+        st.caption(f"Details: {error}")
+        st.stop()
+    except OSError as error:
+        st.error(f"Cannot access `{DATA_FILE}`. Check file and folder permissions. {error}")
+        st.stop()
+
+if "save_error" in state:
+    st.error(f"Changes could not be saved: {state.pop('save_error')}")
 
 
 def remove_todo(i):
-    state.todos.pop(i)
+    commit(state.todos[:i] + state.todos[i + 1:])
 
 
 def add_todo():
-    state.todos.append(Todo(text=state.new_item_text))
-    state.new_item_text = ""
+    if commit([*state.todos, Todo(text=state.new_item_text)]):
+        state.new_item_text = ""
 
 
 def check_todo(i, new_value):
-    state.todos[i].is_done = new_value
+    todos = state.todos.copy()
+    todos[i] = replace(todos[i], is_done=new_value)
+    if not commit(todos):
+        state[f"todo-chk-{todos[i].uid}"] = state.todos[i].is_done
 
 
 def delete_all_checked():
-    state.todos = [t for t in state.todos if not t.is_done]
+    commit([t for t in state.todos if not t.is_done])
 
 
 with st.container(horizontal_alignment="center"):
