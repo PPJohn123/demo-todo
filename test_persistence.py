@@ -31,6 +31,17 @@ class PersistenceTests(unittest.TestCase):
     def click(self, app, label):
         next(button for button in app.button if button.label == label).click().run()
 
+    def assert_stats(self, app, total, completed, remaining):
+        self.assertFalse(app.exception)
+        self.assertEqual(
+            [(metric.label, metric.value) for metric in app.metric],
+            [("Total", str(total)), ("Completed", str(completed)),
+             ("Remaining", str(remaining))],
+        )
+
+    def saved_ids(self):
+        return [row["uid"] for row in json.loads(self.data.read_text(encoding="utf-8"))]
+
     def test_missing_file_creates_and_saves_defaults(self):
         self.assertFalse(self.data.exists())
         self.assert_items(self.reopen(), DEFAULTS)
@@ -63,6 +74,107 @@ class PersistenceTests(unittest.TestCase):
         app.checkbox[0].check().run()
         self.click(app, ":small[Delete all checked]")
         self.assert_items(self.reopen(), [])
+
+    def test_consecutive_edits_in_one_session_survive_reload(self):
+        app = self.reopen()
+        for text in ("first", "second"):
+            app.text_input[0].input(text)
+            self.click(app, "Add")
+        app.checkbox[3].check().run()
+        app.button(key="delete_1").click().run()
+        expected = [DEFAULTS[0], DEFAULTS[2], ("first", True), ("second", False)]
+        self.assert_items(app, expected)
+        self.assert_items(self.reopen(), expected)
+
+    def test_toggles_after_deleting_an_earlier_item_hit_the_right_task(self):
+        app = self.reopen()
+        app.checkbox[1].check().run()
+        app.button(key="delete_0").click().run()
+        self.assert_items(app, [("Wash dishes", True), ("Write a novel", False)])
+        app.checkbox[1].check().run()
+        app.checkbox[0].uncheck().run()
+        expected = [("Wash dishes", False), ("Write a novel", True)]
+        self.assert_items(app, expected)
+        self.assert_items(self.reopen(), expected)
+
+    def test_same_named_tasks_are_checked_and_deleted_independently(self):
+        self.data.write_text("[]", encoding="utf-8")
+        app = self.reopen()
+        for _ in range(2):
+            app.text_input[0].input("same")
+            self.click(app, "Add")
+        first, second = self.saved_ids()
+        self.assertNotEqual(first, second)
+        app.checkbox[1].check().run()
+        self.assert_items(app, [("same", False), ("same", True)])
+        app = self.reopen()
+        self.assert_items(app, [("same", False), ("same", True)])
+        app.button(key="delete_0").click().run()
+        self.assert_items(app, [("same", True)])
+        self.assertEqual(self.saved_ids(), [second])
+        self.assert_items(self.reopen(), [("same", True)])
+
+    def test_ids_are_stable_across_reload_and_toggle(self):
+        self.reopen()
+        ids = self.saved_ids()
+        keys = [f"todo-chk-{uid}" for uid in ids]
+        app = self.reopen()
+        self.assertEqual([box.key for box in app.checkbox], keys)
+        app.checkbox[1].check().run()
+        self.assertEqual(self.saved_ids(), ids)
+        app = self.reopen()
+        self.assertEqual([box.key for box in app.checkbox], keys)
+        app.checkbox[1].uncheck().run()
+        self.assertEqual(self.saved_ids(), ids)
+
+    def test_adding_to_a_reloaded_empty_list_does_not_restore_defaults(self):
+        self.data.write_text("[]", encoding="utf-8")
+        app = self.reopen()
+        self.assert_items(app, [])
+        app.text_input[0].input("fresh start")
+        self.click(app, "Add")
+        self.assert_items(app, [("fresh start", False)])
+        self.assert_items(self.reopen(), [("fresh start", False)])
+
+    def test_stats_count_the_default_list(self):
+        self.assert_stats(self.reopen(), 3, 0, 3)
+
+    def test_stats_follow_adding_and_toggling(self):
+        app = self.reopen()
+        app.text_input[0].input("new task")
+        self.click(app, "Add")
+        self.assert_stats(app, 4, 0, 4)
+        app.checkbox[0].check().run()
+        self.assert_stats(app, 4, 1, 3)
+        app.checkbox[3].check().run()
+        self.assert_stats(app, 4, 2, 2)
+        app.checkbox[0].uncheck().run()
+        self.assert_stats(app, 4, 1, 3)
+
+    def test_stats_follow_deleting_and_clearing(self):
+        app = self.reopen()
+        app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
+        self.assert_stats(app, 3, 2, 1)
+        app.button(key="delete_0").click().run()
+        self.assert_stats(app, 2, 1, 1)
+        app.button(key="delete_1").click().run()
+        self.assert_stats(app, 1, 1, 0)
+        self.click(app, ":small[Delete all checked]")
+        self.assert_items(app, [])
+        self.assert_stats(app, 0, 0, 0)
+        self.assert_stats(self.reopen(), 0, 0, 0)
+
+    def test_stats_match_the_task_list_after_reload(self):
+        app = self.reopen()
+        app.text_input[0].input("new task")
+        self.click(app, "Add")
+        app.checkbox[1].check().run()
+        app.button(key="delete_0").click().run()
+        app = self.reopen()
+        self.assert_items(app, [("Wash dishes", True), ("Write a novel", False),
+                                ("new task", False)])
+        self.assert_stats(app, 3, 1, 2)
 
     def test_damaged_file_displays_recovery_steps_and_is_preserved(self):
         row = {"text": "task", "uid": "id", "is_done": False}

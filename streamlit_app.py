@@ -145,6 +145,13 @@ with st.form(key="new_item_form", border=False):
             on_click=add_todo,
         )
 
+total = len(state.todos)
+completed = sum(todo.is_done for todo in state.todos)
+total_column, completed_column, remaining_column = st.columns(3)
+total_column.metric("Total", total)
+completed_column.metric("Completed", completed)
+remaining_column.metric("Remaining", total - completed)
+
 if state.todos:
     with st.container(gap=None, border=True):
         for i, todo in enumerate(state.todos):
